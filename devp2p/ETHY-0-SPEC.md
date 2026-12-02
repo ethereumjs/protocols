@@ -8,7 +8,7 @@
 | **Message Space** | `0x00` – `0x0e` (`length = 15`) |
 | **Discovery ENR Key** | `"ethy"` ([EIP-778](https://eips.ethereum.org/EIPS/eip-778) key `"ethy"`, value `rlp(0)` = `0x80`) |
 | **Companion Protocols** | `eth/71` ([EIP-7642](https://eips.ethereum.org/EIPS/eip-7642), [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928)), Consensus Light Client (`@ethereumjs/beacon-light`); optional Day-0 origin seeder bootstrap via `snap/1` (**zero `snap/1` in default clients**) |
-| **Status** | Draft Specification (`v0.4` — Unified Custody Architecture, Amsterdam Era; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
+| **Status** | Draft Specification (`v0.4.2` — Unified Custody Architecture, Protocol Balance, Cadence, Reorg & Mainnet Scale Refinements, Amsterdam Era; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
 | **Authors** | EthereumJS Team |
 
 ---
@@ -109,13 +109,15 @@ A single `FlatStateManager` tracks completeness per nibble bucket `b = accountHa
 As each assigned custody bucket `b` finishes syncing all three planes (`Accounts`, `Bytecode`, `Storage`) and BAL-replaying to `#Head`, bucket `b` flips atomically from **Open-World** to **Closed-World** (`closedBucketsMask |= (1 << b)`).
 
 ### 2.3 Shared Binary Block Calendar
-All BAL retention, anchor root gossip, and snapshot generation horizons align on powers of two:
+All BAL retention, reorg safety lags, anchor root gossip, and snapshot generation horizons align on powers of two:
 
 | Constant | Blocks | Wall Time (~12s/blk) | Purpose |
 | --- | --- | --- | --- |
-| `CANONICAL_PIVOT_GRID_BLOCKS` (`K`) | `32` | ~6.4 min | Fine pivot grid (1 Beacon Epoch) & fast anchor interval |
-| `ANCHOR_EPOCH_BLOCKS` (`E`) | `256` | ~51.2 min | Canonical `[h_0..h_f]` root-branch assembly cadence |
-| `MACRO_GENERATION_GRID_BLOCKS` (`G`) | `1,024` | ~3.4 h | Self-refreshing pivot chunk generation cadence |
+| `REORG_SAFETY_LAG_BLOCKS` (`R`) | `4` | ~48 s | Trail `BucketSubtreeTrie` commits & `0x0e` gossip behind live `head` (or Beacon `safe` head) to avoid routine 1–3 block reorg churn |
+| `CANONICAL_PIVOT_GRID_BLOCKS` (`K`) | `32` | ~6.4 min | Fine pivot grid (1 Beacon Epoch) & canonical fast `[h_0..h_f]` anchor gossip interval |
+| `FINALITY_SAFETY_DEPTH_BLOCKS` (`F`) | `64` | ~12.8 min | 2-Epoch PoS finality horizon: RAM `ReorgUndoLog` depth, finality-gated `0x0e` Byzantine bans, and `G = 1,024` macro export gate |
+| `ANCHOR_EPOCH_BLOCKS` (`E`) | `256` | ~51.2 min | Long-lived archival anchor retention cadence (subset of `K = 32`) |
+| `MACRO_GENERATION_GRID_BLOCKS` (`G`) | `1,024` | ~3.4 h | Canonical macro-generation grid (nodes MAY export on a `2G`/`4G` phase-staggered stride to cut SSD wear) |
 | `ONBOARDING_BAL_WINDOW_BLOCKS` (`D`) | `4,096` | ~13.6 h | Default fresh-node rolling BAL window |
 | `BAL_RETENTION_WINDOW_BLOCKS` (`2D`) | `8,192` | ~27.3 h | Default disk BAL archive & witness/chunk validity horizon |
 
@@ -146,7 +148,7 @@ An `ETHY/0` node treats every remote peer as an **untrusted data mule**. Every d
 | **`0x06 PROVEN_STORAGE_OR_CODE`** (`kind = 1`) | 1. `slotsSlab64B.length % 64 === 0`; `storageRoot` matches verified account's `storageRoot` at `chunkBlockNumber`.<br>2. `slotHash` keys strictly ascending within `[originSlotHash .. lastSlotHash]`; no all-zero `slotValueBE`.<br>3. `verifyMerkleRangeProof(storageRoot, originSlotHash, lastSlotHash, slotHashes, RLP(unpad(slotVal)), proofNodes)` succeeds.<br>4. Fold local verified BALs `(chunkBlockNumber + 1 .. #Head)`. | Immediate disconnect (`SUBPROTOCOL_ERROR`) + peer quarantine. |
 | **`0x06 PROVEN_STORAGE_OR_CODE`** (`kind = 2`) | 1. Each `(accountHash, storageRoot)` was requested and matches a verified account.<br>2. `slotsSlab64B.length % 64 === 0`; strictly ascending `slotHash`; no zero values.<br>3. Rebuilding the complete storage MPT directly from `slotsSlab64B` yields `computedRoot === storageRoot` (or empty slab with `storageRoot === KECCAK256_RLP`). | Immediate disconnect (`SUBPROTOCOL_ERROR`) + peer quarantine. |
 | **`0x0c STATE_WITNESS`** | 1. For every anchor group: `localBalEarliestBlock <= anchorBlock <= bestVerifiedHead` and `anchorStateRoot === verifiedHeader(anchorBlock).stateRoot`.<br>2. `proofNodes.length <= 4,096` and total decoded frame `<= 2 MiB`.<br>3. `accounts[]` strictly ascending by `accountHash`; `slots[]` strictly ascending by `(accountHash, slotHash)`; `slotValOrEmpty` canonical minimal BE (`<= 32` bytes, no leading `0x00`).<br>4. Build ONE shared read-only `Map<keccak256(nodeRlp), nodeRlp>` from `proofNodes[]`; verify every account leaf/exclusion against `anchorStateRoot` and every storage leaf/exclusion against its proven parent `storageRoot` at the **same** `anchorBlock`.<br>5. Fold strictly local verified BALs `(anchorBlock + 1 .. #Head)` (§ 7.2). | Immediate disconnect (`SUBPROTOCOL_ERROR`) + peer quarantine. |
-| **`0x0e SUBTREE_ROOTS`** | 1. `entries.length <= 16`; `bucketIndex` in `0..15`, strictly ascending and unique; each `subtreeRootHash` length `32` or `0` (empty nibble).<br>2. Once all 16 nibble hashes `[h_0..h_f]` are collected for `anchorBlock`, verify:<br>`keccak256(RLP.encode([h_0, h_1, ..., h_f, 0x])) === verifiedHeader(anchorBlock).stateRoot`.<br>3. Any peer whose announced `h_b` disagrees with the consensus-proven `RootNode[b]` is proven Byzantine! | Disconnect (`SUBPROTOCOL_ERROR`) + quarantine Byzantine peer(s). |
+| **`0x0e SUBTREE_ROOTS`** | 1. `entries.length <= 16`; `bucketIndex` in `0..15`, strictly ascending and unique; each `subtreeRootHash` length `32` or `0` (empty nibble).<br>2. Once all 16 nibble hashes `[h_0..h_f]` are collected for `anchorBlock`, test the majority/peer-weighted vector first (`O(1)` hash check) before bounded Cartesian fallback:<br>`keccak256(RLP.encode([h_0, h_1, ..., h_f, 0x])) === verifiedHeader(anchorBlock).stateRoot`.<br>3. Any peer whose announced `h_b` disagrees with the consensus-proven `RootNode[b]` on a **finalized** anchor (`anchorBlock <= finalizedBlock` or `head - anchorBlock >= 64`) is proven Byzantine! Disagreements on an **unfinalized** anchor MAY stem from a transient chain reorg and MUST only drop the candidate / apply soft cooldown (never hard-ban). | Finalized anchor: disconnect (`SUBPROTOCOL_ERROR`) + quarantine Byzantine peer(s).<br>Unfinalized anchor: drop candidate + soft cooldown (no ban). |
 
 **Empty / Miss Responses:** Returning an empty list or empty slab (`0x80`) when a peer does not hold a requested key/chunk/anchor is a valid miss and MUST NOT penalize the peer.
 
@@ -181,8 +183,12 @@ Because `--custody 0` is forbidden and healthy swarms depend on symmetric custod
 
 | Remote Peer Tier | Identification | Serving & Slot Policy |
 | --- | --- | --- |
-| **Active Custodian** | `bucketsBitmask !== 0` (serving `>= 1` bucket) | Full priority on `0x0b GET_STATE_WITNESS`, `0x03`/`0x05` reads, `0x0d` root queries; protected inbound `ETHY/0` peer slots; eligible for `ETHY_PEX` advertisement. |
-| **Bootstrap Joiner / Non-Custodian** | `bucketsBitmask === 0` | Bounded low-priority quota for bulk onboarding (`0x01`/`0x03`/`0x05`) so fresh nodes can always bootstrap cleanly; **strictly throttled on ad-hoc `0x0b GET_STATE_WITNESS`**; **excluded from `ETHY_PEX`**; **evicted first** when inbound peer slots fill up. |
+| **Active Custodian** | Verified `bucketsBitmask !== 0` (serving `>= 1` bucket) | Full priority on `0x0b GET_STATE_WITNESS`, `0x03`/`0x05` reads, `0x0d` root queries; protected inbound `ETHY/0` peer slots; eligible for `ETHY_PEX` advertisement. |
+| **Bootstrap Joiner / Non-Custodian** | `bucketsBitmask === 0` (or failed custody claim probe) | Bounded low-priority quota for bulk onboarding (`0x01`/`0x03`/`0x05`) so fresh nodes can always bootstrap cleanly; **bounded guest-slot ceiling** (`maxGuestEthyPeers`) so high-churn short-lived sessions cannot crowd out core custodians; **strictly throttled on ad-hoc `0x0b GET_STATE_WITNESS`**; **excluded from `ETHY_PEX`**; **evicted first** when inbound peer slots fill up. |
+
+Additional reciprocity safeguards:
+- **Post-Handshake Custody Verification (Anti-Mask-Lie Probe):** Before granting sustained full-rate `0x0b` witness bandwidth to a peer advertising a non-zero `bucketsBitmask` (or `trieBucketsBitmask`), a server SHOULD issue a single lightweight verification probe against one of the peer's claimed buckets (`0x0d GET_SUBTREE_ROOTS` at a recent canonical anchor or `0x0b GET_STATE_WITNESS` for a key in that bucket). Peers returning empty, invalid, or timed-out replies are demoted to the **Non-Custodian** QoS/eviction tier and excluded from `ETHY_PEX`.
+- **Minute-1 Partial-Asset Serving:** Bootstrapping nodes (`bucketsBitmask === 0`) SHOULD immediately serve locally verified rolling BALs (`0x07`/`0x08`), cached verified `0x0c` hot witnesses, and content-addressed `code/` blobs (`0x05 kind = 0`) while keeping `STATUS.bucketsBitmask` strictly truthful until a full bucket closes.
 
 ---
 
@@ -287,7 +293,18 @@ Sent immediately on subprotocol mount and **re-sent whenever any bucket bitmask,
 
 ### `0x01` `GET_BUCKET_MANIFEST` & `0x02` `BUCKET_MANIFEST`
 
-**Request (`0x01`):** `[ requestId: uint64, bucketIndex: uint8 (0..15) ]`
+At Ethereum Mainnet scale (`~330M–350M+` accounts, `~22M` accounts per `1/16th` bucket), a single bucket spans `~7,600+` chunks at `384 KiB` (or `~22,800+` chunks if minted from `128 KiB` pages), which can exceed `MAX_ETHY_MESSAGE_BYTES` (`2 MiB`) if returned unpaginated. `v0.4.2` adds backward-compatible cursor pagination so every `0x02 BUCKET_MANIFEST` frame stays safely `<= 256 KiB`.
+
+**Request (`0x01`):**
+```text
+[
+  requestId: uint64,
+  bucketIndex: uint8 (0..15),
+  // --- v0.4.2 optional trailing pagination fields (backward-compatible with 2-tuple) ---
+  afterOriginHash?: bytes32,      // Return entries with originHash strictly > afterOriginHash (0x / omitted = start)
+  maxEntries?: uint16             // Requested page size; server MUST clamp to <= MAX_MANIFEST_ENTRIES (2,048)
+]
+```
 
 **Response (`0x02`):**
 ```text
@@ -304,11 +321,15 @@ Sent immediately on subprotocol mount and **re-sent whenever any bucket bitmask,
       accountCount: uint32,
       slabByteLength: uint32      // accountCount * 136
     ],
-    ...
-  ]
+    ...                           // Strictly ascending by originHash; <= MAX_MANIFEST_ENTRIES (2,048)
+  ],
+  // --- v0.4.2 optional trailing continuation flag (omitted or 0x80 = 0 for complete/final page) ---
+  hasMore?: uint8                 // 1 if additional chunks exist with originHash > last(chunks).originHash; else 0
 ]
 ```
-Miss response: `chunks = []`.
+- **Miss Response:** `chunks = []`, `hasMore = 0`.
+- **Pagination Traversal:** Clients requesting a full bucket manifest pass `afterOriginHash = 0x` (or 2-tuple) on page 1. While `hasMore === 1` and `chunks.length > 0`, the client sends the next `0x01` request with `afterOriginHash = chunks[chunks.length - 1].originHash`.
+- **Server Safety & Rate Accounting:** Servers MUST clamp page size to `MAX_MANIFEST_ENTRIES = 2,048` (`~235 KiB` max serialized RLP) even for legacy 2-tuple requests, MUST pre-sort cached manifest entries once on disk index load (serving lookups in `O(log C)`), and MUST charge the true serialized manifest byte length (not a fixed constant stub) against the outbound `ServeGovernor` bandwidth budget.
 
 ---
 
@@ -372,6 +393,8 @@ Transfers shared contract bytecodes (`kind = 0`), chunked large-contract storage
 **Request (`0x07`):** `[ requestId: uint64, startBlock: uint64, count: uint8 (1..32) ]`
 
 **Response (`0x08`):** `[ requestId: uint64, blocks: [[blockNumber: uint64, headerRlp: bytes, balRlp: bytes], ...] ]`
+
+- **Parent-Hash Continuity & Reorg Truncation:** Receivers MUST verify `header[i].number === startBlock + i`, `header[i].parentHash === keccak256(headerRlp[i - 1])` across every returned entry, and `header[0].parentHash === localTipHash` when extending live state. A `parentHash` mismatch against `localTipHash` signals a chain reorg (§ 8.3) and MUST NOT be applied blindly on top of orphaned state; local BAL tail archives MUST truncate orphaned slots `> commonAncestor` before persisting canonical replacements.
 
 ---
 
@@ -460,6 +483,8 @@ Requests and returns compact, deduplicated MPT inclusion/exclusion multi-proofs 
 ]
 ```
 - **Miss / Throttle Response:** Unfound keys are omitted cleanly (`groups = []` if nothing matches).
+- **Cold `SLOAD` Client Preference (`v0.4.2`):** Open-World clients resolving cold storage slots during `eth_call` / `eth_getStorageAt` SHOULD batch (`10–15 ms` window) and query `0x0b GET_STATE_WITNESS` first whenever a peer with `trieBucketsBitmask` bit `b` set is connected (`~2–4 KiB` proof, `< 1 ms` verification), falling back to `0x05 (kind = 1)` (`~256 KiB` slab) only when no live-trie custodian is available.
+- **Live-Proof Serving Concurrency & Rate Parity (`v0.4.2`):** Nodes whose live `0x0b` trie proof generator runs outside the DevP2P network worker MUST still enforce `ServeGovernor` byte accounting, mask-0 per-peer throttling (`<= 2` requests / `10 s`), and a bounded concurrent proof-generation queue (recommended `<= 4` concurrent jobs) so inbound `0x0b` bursts cannot starve live head following or local RPC.
 
 ---
 
@@ -530,18 +555,31 @@ keccak256(RootNode(#A)) === header(#A).stateRoot
 
 Crucially, **`h_b` depends exclusively on accounts and contract storage slots whose `accountHash[0] >> 4 === b`**. Zero writes outside bucket `b` ever affect `h_b`!
 
-- **Incremental BAL Maintenance (`< 2–5 ms/block`):** On every verified `eth/71` BAL block `#H`, a custodian holding bucket `b` filters BAL writes to `keccak256(address)[0] >> 4 === b` (~1/16th of block writes), updates the local storage MPT for touched contracts in bucket `b` to obtain exact post-block `storageRoot`s, and updates bucket `b`'s account subtree MPT to obtain exact `h_b(#H)` — with **zero EVM execution** and **zero `snap/1`**.
-- **512-Byte Root Assembly & Byzantine Quarantine:** At every canonical anchor block `#A` (e.g. `E = 256` blocks), custodians broadcast `(anchorBlock = #A, [[b, h_b(#A)]])` via `0x0e SUBTREE_ROOTS` and pull missing nibbles via `0x0d GET_SUBTREE_ROOTS`. Every node assembles `RootNode(#A) = RLP([h_0..h_f, 0x])` and checks:
+- **Incremental BAL Maintenance (`< 2–5 ms/block`) with Reorg Lag (`R = 4`):** Live `FlatStateManager` and JSON-RPC stay immediately at `head`, while `BucketSubtreeTrie` BAL commits and `0x0e` anchor gossip trail behind `head` by `REORG_SAFETY_LAG_BLOCKS = 4` (or the Beacon Light Client `safe` head). On each safe verified `eth/71` BAL block `#H`, a custodian holding bucket `b` filters BAL writes to `keccak256(address)[0] >> 4 === b` (~1/16th of block writes), updates the local storage MPT for touched contracts in bucket `b` to obtain exact post-block `storageRoot`s, and updates bucket `b`'s account subtree MPT to obtain exact `h_b(#H)` — with **zero EVM execution** and **zero `snap/1`**, while avoiding ~99.9% of routine 1–3 block reorg churn.
+- **512-Byte Root Assembly, Majority-First Sybil Defense & Finality-Aware Quarantine:** At every canonical fast anchor `#A` (`#A % 32 === 0`, once `#A <= head - R`), custodians broadcast unsolicited `(reqId = 0, anchorBlock = #A, [[b, h_b(#A)]])` via `0x0e SUBTREE_ROOTS` and pull still-missing nibbles via `0x0d GET_SUBTREE_ROOTS` after a short jittered delay. Every node assembles `RootNode(#A) = RLP([h_0..h_f, 0x])` by testing the **majority / peer-weighted `h_b` vector first** (`O(1)` single `keccak256` check, closing multi-bucket Sybil DoS before any bounded Cartesian fallback) and checks:
   ```text
   keccak256(RootNode(#A)) === verifiedHeader(#A).stateRoot
   ```
-  Because `keccak256` is collision-resistant, **it is impossible to forge a valid `RootNode(#A)`**. If conflicting `h_b` candidates exist for a nibble, the unique valid combination identifies and immediately **quarantines** any peer that gossiped a forged `h_b`.
+  Because `keccak256` is collision-resistant, **it is impossible to forge a valid `RootNode(#A)`**. When a peer's `h_b` disagrees with `RootNode(#A)[b]`:
+  - If `#A` is **finalized** (`#A <= finalizedBlock` or `head - #A >= 64`): immediately disconnect (`SUBPROTOCOL_ERROR`) and **quarantine** the Byzantine peer.
+  - If `#A` is **unfinalized** (`#A > finalizedBlock` and `head - #A < 64`): drop the conflicting candidate and apply a soft cooldown **without** hard-banning (preventing false bans during a transient fork across an epoch boundary).
 - **Continuous Self-Audit:** Every custodian checks its local `h_b(#A) === RootNode(#A)[b]`. A match cryptographically proves zero local state or BAL drift and unlocks bit `(1 << b)` in `STATUS.trieBucketsBitmask`. A mismatch immediately clears `trieBucketsBitmask` bit `b` so corrupt proofs are never served.
 
-### 8.2 Live `< 1 ms` Witness Serving & Self-Refreshing Macro-Generation Chunks
+### 8.2 Live `< 1 ms` Witness Serving & Finality-Gated Self-Refreshing Macro Chunks
 Once `RootNode(#A)` is verified:
 1. **Live `0x0c STATE_WITNESS`:** Custodian `b` generates standard Ethereum MPT inclusion/exclusion proofs from its `BucketSubtreeTrie(b)` at anchor `#A`, prepends `RootNode(#A)` as `proofNodes[0]`, deduplicates nodes, and replies in `< 1 ms` (~2 KB) — 100% verifiable against `header(#A).stateRoot`!
-2. **Zero-`snap/1` Pivot Chunk Refresh:** At every macro-generation boundary (`G = 1,024` / `D = 4,096`), each custodian exports brand-new self-proving flat chunks (`accounts/<b_hex>.bin` + `.proof.idx` with `RootNode(#A)` prepended to boundary proofs, and `storage/<b_hex>.bin` + `.proof.idx`) directly from its `BucketSubtreeTrie(b)`, verifies them locally, and atomically advances `basePivotBlock = #A` in `ETHY/0 STATUS`!
+2. **Finality-Gated, Staggered Zero-`snap/1` Pivot Chunk Refresh:** At canonical macro-generation boundaries (`G = 1,024`):
+   - **Finality Gate (`F = 64`):** Custodians MUST wait until `#G` is **CL-finalized** (or `head >= G + 64` in P2P-only mode) before exporting and publishing `G` chunks so orphaned macro generations are never minted.
+   - **Per-Node SSD-Wear Stride (`2G` / `4G`) & Deterministic Stagger:** Because `ONBOARDING_BAL_WINDOW_BLOCKS = 4,096` (~13.6 h), individual custodians MAY refresh local chunks on a phase-offset `2G` (`2,048`-block) or `4G` (`4,096`-block) stride derived from `nodeId` while applying a deterministic export jitter (`0..15 min` from `keccak256(nodeId || G)`) and streaming one bucket at a time (`< 2 MiB` working buffer). The swarm as a whole publishes fresh chunks every `1,024` blocks while cutting per-laptop SSD writes by `2×–4×`.
+   - **Dual-Generation Grace Overlap:** After locally verifying each exported `accounts/<b_hex>.bin` + `.proof.idx` (with `RootNode(#G)` prepended) and advancing `basePivotBlock = #G` in `ETHY/0 STATUS`, custodians SHOULD retain the previous generation (`G - 1,024`) servable for a `128–256` block grace window (when disk headroom permits) so in-flight joiners finish without interruption.
+
+### 8.3 Chain Reorg Safety & 2-Tier Recovery State Machine
+Ethereum PoS (Mainnet, Sepolia, Hoodi) experiences routine **1–3 block reorgs** daily and occasional **multi-epoch / non-finality reorgs** (`4–64+` blocks during client bugs or testnet hardforks). Implementations MUST preserve state integrity across both regimes:
+
+| Regime | Depth | Required Client Behavior |
+| --- | --- | --- |
+| **Tier 1: Normal & Finality-Window Reorg** | `1 .. 64` blocks (`#C >= head - 64`) | 1. **Detection:** Every live `eth/71` bundle and `0x08 BAL_RANGE` MUST verify `header.parentHash === localTipHash`; Beacon Light Client optimistic/finalized hash mismatches (`clStatus === 'mismatch'`) MUST also trigger fork resolution.<br>2. **Common Ancestor Walk:** Walk backward via `GET_BLOCK_HEADERS` from canonical peers to find common ancestor `#C`.<br>3. **Atomic Rewind (`< 10 ms`):** Pop a rolling `64`-block in-memory `ReorgUndoLog` (capturing pre-mutation account/storage/code values and `BalWriteIndex` deltas before each unfinalized block) to restore `FlatStateManager` and `BalWriteIndex` to `#C`; truncate orphaned slots `> #C` in the disk BAL archive (`balTailArchive`), `RollingBlockStore`, and economy window.<br>4. **Subtree Trie Recovery:** For `1..4` block reorgs, `BucketSubtreeTrie` (trailing by `R = 4`) is completely untouched. For `5..64` block reorgs, rewind `BucketSubtreeTrie` to the newest canonical anchor `<= #C` via its reverse-diff ring and replay canonical BALs `#C + 1 .. #Head - R`. |
+| **Tier 2: Deep Non-Finality / Testnet Split** | `> 64` blocks (`#C < head - 64`) | 1. **If `#C >= localPivotBlock`:** Truncate `balTailArchive` to `#C`, discard unfinalized RAM state overlays, re-hydrate from immutable finalized on-disk `localPivotBlock` slabs, fast-replay canonical BALs `[localPivotBlock + 1 .. #Head]` via `consumeBALBatch`, rebuild `BalWriteIndex` from `balTailArchive`, and rebuild/replay `BucketSubtreeTrie` from the last canonical anchor.<br>2. **If `#C < localPivotBlock` (catastrophic finalized rollback / testnet reset):** Discard the orphaned pivot cleanly and re-anchor to a fresh canonical pivot from the swarm or CL-verified head. |
 
 ---
 
@@ -556,8 +594,9 @@ Once `RootNode(#A)` is verified:
 3. **Self-Sustaining Threshold (`8+` `--custody 2` Nodes):**
    - Once all 16 nibble buckets are covered by independent `--custody 2` custodians, **even if the original Day-0 `--full` seed node shuts down**, the swarm continues assembling `RootNode(#A)`, answering 100% of cold reads in 1 hop, and refreshing macro-generation pivot chunks **forever with `0` `snap/1` calls**.
 
-### 9.2 Rarest-First Striping, Cross-Snapshot Composition & Contiguous BAL Serving
-- **Rarest-First Bucket Striping:** Multi-bucket joiners prioritize buckets with lowest seeder availability (breaking ties by `keccak256(localNodeId || bucketIndex)`) to avoid flash-crowd contention on bucket `0x0`.
+### 9.2 Bucket-First Serialized Sync, Rarest-First Striping, Cross-Snapshot Composition & Contiguous BAL Serving
+- **Bucket-First Serialized Activation:** Multi-bucket joiners (e.g. default `--custody 2` or `--full`) SHOULD focus primary chunk, code, and storage concurrency onto one active bucket at a time (preferring partially persisted buckets on resume, with spare-capacity spillover to the next assigned bucket when peer-saturated) so their first bucket closes and flips `bucketsBitmask` as fast as possible (~2× faster on `--custody 2`, up to 16× faster on `--full`).
+- **Rarest-First Bucket Striping:** When choosing bucket order across equal-progress assigned buckets, multi-bucket joiners prioritize buckets with lowest seeder availability (breaking ties by `keccak256(localNodeId || bucketIndex)`) to avoid flash-crowd contention on bucket `0x0`.
 - **Contiguous BAL Bridge Guarantee:** A seeder MUST honestly advertise its true contiguous `balEarliestBlock` and MUST NOT be selected as a standalone chunk source if `balEarliestBlock > basePivotBlock + 1` unless another connected peer (or local `eth/71` BAL archive) bridges `[basePivotBlock + 1 .. #Head]`.
 - **Cross-Snapshot Composition:** Because buckets `0x0..0xf` are disjoint and every chunk carries `(chunkBlockNumber, chunkStateRoot)`, a joiner MAY source different buckets from seeders at different pivot generations as long as verified BALs bridge `min(chunkBlockNumber) + 1 .. #Head`.
 
@@ -622,4 +661,6 @@ Once `RootNode(#A)` is verified:
 | **5. Strict False-Zero Safety** | Never return `0x0` balance/nonce/slot on an unresolved Open-World miss. Only Closed-World buckets and verified Proven-Empty Tombstones may return empty/zero. |
 | **6. Strictly Local BAL Write-Index** | Build write-index exclusively from locally verified `(headerRlp, balRlp)` bundles. Reject any witness/chunk with `anchorBlock < localBalEarliestBlock`. |
 | **7. Zero `snap/1` Default & Custody Reciprocity** | Never mount `snap/1` on default clients (reserve for explicit `--snap-bootstrap` origin seeders). Enforce custody reciprocity: never advertise `bucketsBitmask === 0` peers in `ETHY_PEX`, throttle them on `0x0b`, and evict them first on full inbound slots. |
-| **8. Byzantine `h_b` Quarantine** | Never trust `0x0e SUBTREE_ROOTS` until `keccak256(RLP([h_0..h_f, 0x])) === verifiedHeader(anchorBlock).stateRoot`. Immediately disconnect and quarantine any peer whose announced `h_b` disagrees with the verified `RootNode`. |
+| **8. Finality-Aware Byzantine `h_b` Quarantine** | Never trust `0x0e SUBTREE_ROOTS` until `keccak256(RLP([h_0..h_f, 0x])) === verifiedHeader(anchorBlock).stateRoot` (test majority-weighted candidates first in `O(1)` before Cartesian fallback). Hard-disconnect and quarantine disagreeing peers on **finalized** anchors (`<= finalizedBlock` or `>= 64` blocks deep); treat unfinalized anchor mismatches as transient fork discrepancies (drop + soft cooldown, no ban). |
+| **9. Reorg Continuity & Finality-Gated Macro Exports** | Always enforce `header.parentHash === localTipHash` on live bundles and `0x08 BAL_RANGE` (never apply canonical BALs onto orphaned state), truncate orphaned slots in disk BAL archives on rewind, keep a `64`-block `ReorgUndoLog` (with finalized-pivot replay fallback for `> 64`-block splits), trail `BucketSubtreeTrie`/`0x0e` gossip by `R = 4` blocks, and wait for finality (`>= 64` blocks / CL finalized) before exporting `G = 1,024` macro chunks. |
+| **10. Mainnet Manifest Pagination & Live-Proof Rate Limits** | Cap `0x02 BUCKET_MANIFEST` pages at `MAX_MANIFEST_ENTRIES = 2,048` (`<= ~235 KiB`) with backward-compatible `(afterOriginHash?, maxEntries?)` / `hasMore?` pagination, charge true serialized byte lengths against `ServeGovernor`, prefer `0x0b` batched slot witnesses over `0x05 (kind = 1)` slabs for cold `SLOAD`s, and enforce per-peer throttling + bounded concurrency on live main-thread `0x0b` proof generation. |
