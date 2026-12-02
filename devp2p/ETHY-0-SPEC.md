@@ -8,7 +8,7 @@
 | **Message Space** | `0x00` – `0x0e` (`length = 15`) |
 | **Discovery ENR Key** | `"ethy"` ([EIP-778](https://eips.ethereum.org/EIPS/eip-778) key `"ethy"`, value `rlp(0)` = `0x80`) |
 | **Companion Protocols** | `eth/71` ([EIP-7642](https://eips.ethereum.org/EIPS/eip-7642), [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928)), Consensus Light Client (`@ethereumjs/beacon-light`); optional Day-0 origin seeder bootstrap via `snap/1` (**zero `snap/1` in default clients**) |
-| **Status** | Draft Specification (`v0.4.1` — Unified Custody Architecture, Protocol Balance, Cadence & Reorg Refinements, Amsterdam Era; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
+| **Status** | Draft Specification (`v0.4.2` — Unified Custody Architecture, Protocol Balance, Cadence, Reorg & Mainnet Scale Refinements, Amsterdam Era; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
 | **Authors** | EthereumJS Team |
 
 ---
@@ -293,7 +293,18 @@ Sent immediately on subprotocol mount and **re-sent whenever any bucket bitmask,
 
 ### `0x01` `GET_BUCKET_MANIFEST` & `0x02` `BUCKET_MANIFEST`
 
-**Request (`0x01`):** `[ requestId: uint64, bucketIndex: uint8 (0..15) ]`
+At Ethereum Mainnet scale (`~330M–350M+` accounts, `~22M` accounts per `1/16th` bucket), a single bucket spans `~7,600+` chunks at `384 KiB` (or `~22,800+` chunks if minted from `128 KiB` pages), which can exceed `MAX_ETHY_MESSAGE_BYTES` (`2 MiB`) if returned unpaginated. `v0.4.2` adds backward-compatible cursor pagination so every `0x02 BUCKET_MANIFEST` frame stays safely `<= 256 KiB`.
+
+**Request (`0x01`):**
+```text
+[
+  requestId: uint64,
+  bucketIndex: uint8 (0..15),
+  // --- v0.4.2 optional trailing pagination fields (backward-compatible with 2-tuple) ---
+  afterOriginHash?: bytes32,      // Return entries with originHash strictly > afterOriginHash (0x / omitted = start)
+  maxEntries?: uint16             // Requested page size; server MUST clamp to <= MAX_MANIFEST_ENTRIES (2,048)
+]
+```
 
 **Response (`0x02`):**
 ```text
@@ -310,11 +321,15 @@ Sent immediately on subprotocol mount and **re-sent whenever any bucket bitmask,
       accountCount: uint32,
       slabByteLength: uint32      // accountCount * 136
     ],
-    ...
-  ]
+    ...                           // Strictly ascending by originHash; <= MAX_MANIFEST_ENTRIES (2,048)
+  ],
+  // --- v0.4.2 optional trailing continuation flag (omitted or 0x80 = 0 for complete/final page) ---
+  hasMore?: uint8                 // 1 if additional chunks exist with originHash > last(chunks).originHash; else 0
 ]
 ```
-Miss response: `chunks = []`.
+- **Miss Response:** `chunks = []`, `hasMore = 0`.
+- **Pagination Traversal:** Clients requesting a full bucket manifest pass `afterOriginHash = 0x` (or 2-tuple) on page 1. While `hasMore === 1` and `chunks.length > 0`, the client sends the next `0x01` request with `afterOriginHash = chunks[chunks.length - 1].originHash`.
+- **Server Safety & Rate Accounting:** Servers MUST clamp page size to `MAX_MANIFEST_ENTRIES = 2,048` (`~235 KiB` max serialized RLP) even for legacy 2-tuple requests, MUST pre-sort cached manifest entries once on disk index load (serving lookups in `O(log C)`), and MUST charge the true serialized manifest byte length (not a fixed constant stub) against the outbound `ServeGovernor` bandwidth budget.
 
 ---
 
@@ -468,6 +483,8 @@ Requests and returns compact, deduplicated MPT inclusion/exclusion multi-proofs 
 ]
 ```
 - **Miss / Throttle Response:** Unfound keys are omitted cleanly (`groups = []` if nothing matches).
+- **Cold `SLOAD` Client Preference (`v0.4.2`):** Open-World clients resolving cold storage slots during `eth_call` / `eth_getStorageAt` SHOULD batch (`10–15 ms` window) and query `0x0b GET_STATE_WITNESS` first whenever a peer with `trieBucketsBitmask` bit `b` set is connected (`~2–4 KiB` proof, `< 1 ms` verification), falling back to `0x05 (kind = 1)` (`~256 KiB` slab) only when no live-trie custodian is available.
+- **Live-Proof Serving Concurrency & Rate Parity (`v0.4.2`):** Nodes whose live `0x0b` trie proof generator runs outside the DevP2P network worker MUST still enforce `ServeGovernor` byte accounting, mask-0 per-peer throttling (`<= 2` requests / `10 s`), and a bounded concurrent proof-generation queue (recommended `<= 4` concurrent jobs) so inbound `0x0b` bursts cannot starve live head following or local RPC.
 
 ---
 
@@ -646,3 +663,4 @@ Ethereum PoS (Mainnet, Sepolia, Hoodi) experiences routine **1–3 block reorgs*
 | **7. Zero `snap/1` Default & Custody Reciprocity** | Never mount `snap/1` on default clients (reserve for explicit `--snap-bootstrap` origin seeders). Enforce custody reciprocity: never advertise `bucketsBitmask === 0` peers in `ETHY_PEX`, throttle them on `0x0b`, and evict them first on full inbound slots. |
 | **8. Finality-Aware Byzantine `h_b` Quarantine** | Never trust `0x0e SUBTREE_ROOTS` until `keccak256(RLP([h_0..h_f, 0x])) === verifiedHeader(anchorBlock).stateRoot` (test majority-weighted candidates first in `O(1)` before Cartesian fallback). Hard-disconnect and quarantine disagreeing peers on **finalized** anchors (`<= finalizedBlock` or `>= 64` blocks deep); treat unfinalized anchor mismatches as transient fork discrepancies (drop + soft cooldown, no ban). |
 | **9. Reorg Continuity & Finality-Gated Macro Exports** | Always enforce `header.parentHash === localTipHash` on live bundles and `0x08 BAL_RANGE` (never apply canonical BALs onto orphaned state), truncate orphaned slots in disk BAL archives on rewind, keep a `64`-block `ReorgUndoLog` (with finalized-pivot replay fallback for `> 64`-block splits), trail `BucketSubtreeTrie`/`0x0e` gossip by `R = 4` blocks, and wait for finality (`>= 64` blocks / CL finalized) before exporting `G = 1,024` macro chunks. |
+| **10. Mainnet Manifest Pagination & Live-Proof Rate Limits** | Cap `0x02 BUCKET_MANIFEST` pages at `MAX_MANIFEST_ENTRIES = 2,048` (`<= ~235 KiB`) with backward-compatible `(afterOriginHash?, maxEntries?)` / `hasMore?` pagination, charge true serialized byte lengths against `ServeGovernor`, prefer `0x0b` batched slot witnesses over `0x05 (kind = 1)` slabs for cold `SLOAD`s, and enforce per-peer throttling + bounded concurrency on live main-thread `0x0b` proof generation. |
