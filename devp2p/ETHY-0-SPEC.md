@@ -7,7 +7,7 @@
 | **Transport Layer** | Ethereum DevP2P (`RLPx` v5 with Snappy framing) |
 | **Message Space** | `0x00` – `0x0e` (`length = 15`) |
 | **Discovery ENR Key** | `"ethy"` ([EIP-778](https://eips.ethereum.org/EIPS/eip-778) key `"ethy"`, value `rlp(0)` = `0x80`) |
-| **Companion Protocols** | `eth/71` ([EIP-7642](https://eips.ethereum.org/EIPS/eip-7642), [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928)), Consensus Light Client (`@ethereumjs/beacon-light`); optional Day-0 origin seeder bootstrap via `snap/1` (**zero `snap/1` in default clients**) |
+| **Companion Protocols** | `eth/71` ([EIP-7642](https://eips.ethereum.org/EIPS/eip-7642), [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928)), Consensus Light Client (`@ethereumjs/beacon-light`); optional Day-0 / transitional per-bucket gap-fill via temporary `snap/1` (**zero `snap/1` at boot, on cold misses, and after assigned buckets close**) |
 | **Status** | Draft Specification (`v0.4.2` — Unified Custody Architecture, Protocol Balance, Cadence, Reorg & Mainnet Scale Refinements, Amsterdam Era; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
 | **Authors** | EthereumJS Team |
 
@@ -82,17 +82,18 @@ However, two structural failure modes remain if flat-state or light clients are 
          │ Remote Buckets (Open-World: BAL -> Tombstone ->   │
          │   1-Hop ETHY/0 Witness/Chunk + Local BAL Fold)    │
          └───────────────────────────────────────────────────┘
-            Default clients NEVER mount or dial snap/1!
+       Zero snap/1 at boot, on cold misses, and after buckets close!
+       (Optional transient per-bucket snap/1 gap-fill if no ETHY/0 seeder)
 ```
 
 ### 2.1 Custody Tiers & Peer-Count Scaling
 
 | Mode | Custody Buckets | Mainnet Disk (Est.) | Sepolia Disk (Est.) | Peers for 16/16 (1× / 2×) | Local Privacy | `snap/1` Mounted? |
 | --- | --- | --- | --- | --- | --- | --- |
-| `--custody 1` (low-disk) | `1 / 16` | ~11–14 GB | ~1.5–2 GB | 15 / 30 | 6.25% local | **No (0 slots)** |
-| **`--custody 2` (Default)** | **`2 / 16` (`1/8th`)** | **~20–26 GB** | **~3–4 GB** | **7 / 14** | **12.5% local** | **No (0 slots)** |
-| `--custody 4` | `4 / 16` (`1/4th`) | ~40–50 GB | ~6–8 GB | 3–4 / 7–8 | 25% local | **No (0 slots)** |
-| `--full` (`--custody 16`) | `16 / 16` (All) | ~160+ GB | ~25 GB | 0 needed | **100% Closed-World** | **No** (unless Day-0 `--snap-bootstrap`) |
+| `--custody 1` (low-disk) | `1 / 16` | ~11–14 GB | ~1.5–2 GB | 15 / 30 | 6.25% local | **No** *(0 slots at boot/steady-state; optional transient gap-fill)* |
+| **`--custody 2` (Default)** | **`2 / 16` (`1/8th`)** | **~20–26 GB** | **~3–4 GB** | **7 / 14** | **12.5% local** | **No** *(0 slots at boot/steady-state; optional transient gap-fill)* |
+| `--custody 4` | `4 / 16` (`1/4th`) | ~40–50 GB | ~6–8 GB | 3–4 / 7–8 | 25% local | **No** *(0 slots at boot/steady-state; optional transient gap-fill)* |
+| `--full` (`--custody 16`) | `16 / 16` (All) | ~160+ GB | ~25 GB | 0 needed | **100% Closed-World** | **No** *(unless Day-0 `--snap-bootstrap`; dropped after close)* |
 | ~~`--custody 0`~~ | **Forbidden** | — | — | — | — | Rejected at CLI & deprioritized on wire (§ 4.4) |
 
 ### 2.2 Per-Bucket Open-World vs. Closed-World State Machine (`FlatStateManager`)
@@ -591,7 +592,7 @@ Ethereum PoS (Mainnet, Sepolia, Hoodi) experiences routine **1–3 block reorgs*
    - Once synced, that `--full` node holds all 16 buckets + all 16 subtree tries, computes all 16 `[h_0..h_f]` locally with **zero `snap/1`**, broadcasts `0x0e SUBTREE_ROOTS`, drops `snap/1` from `HELLO` permanently, and seeds all joining `--custody 2` nodes over `ETHY/0`.
 2. **Early Growth (`2–7` Nodes):**
    - New default `--custody 2` nodes mount **zero `snap/1` in `HELLO`**, sync rolling `eth/71` BALs (live in 2–3 min), and pull assigned buckets from `ETHY/0` seeders when available.
-   - If an assigned bucket has **no usable `ETHY/0` seeder**, the node MAY gap-fill **only that bucket** via temporary `snap/1`, build slabs + subtree tries, advertise on `ETHY/0`, and **drop `snap/1` from `HELLO` permanently** once all assigned buckets close.
+   - If an assigned bucket has **no usable `ETHY/0` seeder** after a short discovery grace window (e.g. `30 s`), the node MAY gap-fill **only that bucket** via temporary `snap/1`, build slabs + subtree tries, advertise on `ETHY/0`, and **drop `snap/1` from `HELLO` permanently** once all assigned buckets close. If a usable `ETHY/0` seeder covering that bucket connects while gap-fill is still early (e.g. `< 5%` complete), the node SHOULD preempt `snap/1` and hand the bucket back to `ETHY/0`. Strict `--ethy-only` nodes never mount `snap/1`.
 3. **Self-Sustaining Threshold (`8+` `--custody 2` Nodes):**
    - Once all 16 nibble buckets are covered by independent `--custody 2` custodians, **even if the original Day-0 `--full` seed node shuts down**, the swarm continues assembling `RootNode(#A)`, answering 100% of cold reads in 1 hop, and refreshing macro-generation pivot chunks **forever with `0` `snap/1` calls**.
 
