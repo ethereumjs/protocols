@@ -44,7 +44,7 @@ However, two structural failure modes remain if flat-state or light clients are 
 
 - **One Protocol, One Custody Dial (`--custody <1..16>`, default `2`):**
   - Ethereum's state trie naturally partitions into **16 disjoint nibble buckets (`0x0..0xf` on `accountHash[0] >> 4`)**.
-  - Every default `ETHY/0` node boots **live in 2–3 minutes** by syncing a rolling `eth/71` BAL window (`4,096..8,192` blocks), then custodies **`2/16` (`1/8th`) of Ethereum (`~20–26 GB` Mainnet / `~3–4 GB` Sepolia)** across all three planes (`Accounts`, `Bytecode`, `Storage`) in the background — while keeping **zero `snap/1` mounted in `HELLO`**!
+  - Every default `ETHY/0` node boots **live in 2–3 minutes** by syncing a rolling `eth/71` BAL window (`4,096..8,192` blocks), then custodies **`2/16` (`1/8th`) of Ethereum (`~20–26 GB` Mainnet / `~3–4 GB` Sepolia)** across all three planes (`Accounts`, `Bytecode`, `Storage`) in the background. Default clients advertise **zero `snap/1` in `HELLO` at boot and after assigned buckets close**; transitional per-bucket gap-fill MAY mount `snap/1` only while an assigned bucket has no `ETHY/0` seeder (`--ethy-only` never mounts it).
   - Holding 2 buckets per node means **only 7 peers** give 100% 1-hop coverage, **`14–20` peers** give **2× fault-tolerant redundancy** across all 16 buckets (zero DHT hops!), and **just 8 Ethy nodes** form a completely self-sustaining swarm.
   - Power users can dial up to **`--full` (`--custody 16`)** for **100% Closed-World read privacy** (zero outbound queries ever). Low-disk devices can use **`--custody 1`**. **`--custody 0` is forbidden** — enforced at both the CLI and wire protocol layers via custody reciprocity (§ 4.4).
 - **Two-Stage `snap/1` Independence (Option B → Option C in One Wire Protocol):**
@@ -530,9 +530,9 @@ When `FlatStateManager` encounters an Unknown Miss on an Open-World key in bucke
    - If Step 1 did not resolve the key (e.g. custodian serves flat slabs without a live subtree trie yet):
      - **Account miss:** Send `0x03 GET_PROVEN_ACCOUNT_CHUNK(b, accountHash)` to a bucket-`b` custodian with `basePivotBlock >= localBalEarliestBlock`. Verify `verifyMerkleRangeProof`. Presence proves the account at `chunkBlockNumber`; absence within a verified covering range proves non-existence (commit Proven-Empty Tombstone if untouched in local BALs since `chunkBlockNumber`)!
      - **Storage miss:** Once the account's `storageRoot` is known, if `storageRoot === KECCAK256_RLP` immediately commit a Proven-Empty Tombstone; otherwise query `0x05` (`kind = 2` or targeted `kind = 1`) from a custodian with `storageBucketsBitmask & (1 << b)`, verify proof, and fold local BALs.
-3. **Step 3 — Honest Failure (No `snap/1` Fallback on Default Clients):**
-   - If no connected custodian covers bucket `b`, default clients MUST NOT dial `snap/1`. `FlatStateManager` throws `StateMissUnavailableError` → JSON-RPC returns `-32000` (never a fabricated `0x0`).
-   - Only when a client was explicitly launched with `--snap-bootstrap` AND the caller's policy is `'full'` (never `'swarm-only'` autonomous AI probes) may it fall back to `snap/1`.
+3. **Step 3 — Honest Failure (No `snap/1` on Cold Misses):**
+   - If no connected custodian covers bucket `b`, clients MUST NOT dial `snap/1` to resolve the miss. `FlatStateManager` throws `StateMissUnavailableError` → JSON-RPC returns `-32000` (never a fabricated `0x0`).
+   - `snap/1` is a **temporary background sync mount** for gap-fill or origin bootstrap only; it is never a resolver fallback for Open-World cold reads.
 
 ### 7.2 Strictly Local BAL Write-Index & Per-Field BAL Folding
 > **Critical Security Invariant:** A node MUST build its BAL Write-Index (`lastWriteBlock` for accounts and `keccak256(slot32)` storage slots) **exclusively from locally verified `(headerRlp, balRlp)` bundles** — never from remote peers.
@@ -590,7 +590,8 @@ Ethereum PoS (Mainnet, Sepolia, Hoodi) experiences routine **1–3 block reorgs*
    - To launch `ETHY/0` on a network with zero existing `ETHY/0` peers, a single operator runs `ethy --full --snap-bootstrap`.
    - Once synced, that `--full` node holds all 16 buckets + all 16 subtree tries, computes all 16 `[h_0..h_f]` locally with **zero `snap/1`**, broadcasts `0x0e SUBTREE_ROOTS`, drops `snap/1` from `HELLO` permanently, and seeds all joining `--custody 2` nodes over `ETHY/0`.
 2. **Early Growth (`2–7` Nodes):**
-   - New default `--custody 2` nodes mount **zero `snap/1`**, sync rolling `eth/71` BALs (live in 2–3 min), pull their 2 custody buckets from the origin seeder (or peers), and begin serving their 2 buckets + `h_b` roots immediately.
+   - New default `--custody 2` nodes mount **zero `snap/1` in `HELLO`**, sync rolling `eth/71` BALs (live in 2–3 min), and pull assigned buckets from `ETHY/0` seeders when available.
+   - If an assigned bucket has **no usable `ETHY/0` seeder**, the node MAY gap-fill **only that bucket** via temporary `snap/1`, build slabs + subtree tries, advertise on `ETHY/0`, and **drop `snap/1` from `HELLO` permanently** once all assigned buckets close.
 3. **Self-Sustaining Threshold (`8+` `--custody 2` Nodes):**
    - Once all 16 nibble buckets are covered by independent `--custody 2` custodians, **even if the original Day-0 `--full` seed node shuts down**, the swarm continues assembling `RootNode(#A)`, answering 100% of cold reads in 1 hop, and refreshing macro-generation pivot chunks **forever with `0` `snap/1` calls**.
 
