@@ -29,7 +29,7 @@ Traditional P2P wire specs are often terse packet tables that leave out cryptogr
 
 | Domain | Protocol ID | Capability / Wire Tag | Status | Specification | Reference Implementation |
 | --- | --- | --- | --- | --- | --- |
-| **DevP2P (`RLPx`)** | **`ETHY/0`** | `["ethy", 0]` · ENR `"ethy"` | Draft (`v0.4` — Unified Custody) | **[`devp2p/ETHY-0-SPEC.md`](./devp2p/ETHY-0-SPEC.md)** | [`@ethereumjs/devp2p`](https://github.com/ethereumjs/ethereumjs-monorepo/tree/master/packages/devp2p) & [`@ethereumjs/ethy`](https://github.com/ethereumjs/ethereumjs-monorepo/tree/master/packages/ethy) |
+| **DevP2P (`RLPx`)** | **`ETHY/0`** | `["ethy", 0]` · ENR `"ethy"` | Draft (`v0.4.2` — Unified Custody) | **[`devp2p/ETHY-0-SPEC.md`](./devp2p/ETHY-0-SPEC.md)** | [`@ethereumjs/devp2p`](https://github.com/ethereumjs/ethereumjs-monorepo/tree/master/packages/devp2p) & [`@ethereumjs/ethy`](https://github.com/ethereumjs/ethereumjs-monorepo/tree/master/packages/ethy) |
 | **DevP2P (`RLPx`)** | ~~`STATY/0`~~ | ~~`["staty", 0]`~~ | **Superseded** (merged into `ETHY/0` `v0.4`) | [`devp2p/STATY-0-SPEC.md`](./devp2p/STATY-0-SPEC.md) | Consolidated into `ETHY/0` `v0.4` (`0x0b`–`0x0e`) |
 
 ---
@@ -44,6 +44,12 @@ Together with standard **`eth/71`** (live headers, blocks, tx broadcast, and rol
   2. **Zero `snap/1` in Default Clients (Not Even Negotiated in `HELLO`):** Open-World cold misses resolve in 1 hop directly from bucket custodians (`0x0b`/`0x0c STATE_WITNESS` ~2 KB proofs or targeted `0x03`/`0x05` custody chunks folded forward with local `eth/71` BALs). Only a Day-0 `--full --snap-bootstrap` origin seeder ever mounts `snap/1` once to seed a fresh network.
   3. **`1/16th` Live Subtree MPTs & 512-Byte `[h_0..h_f]` Root Assembly (`0x0d`/`0x0e SUBTREE_ROOTS`):** Because Ethereum's state root is always a 16-way branch node `RLP([h_0..h_f, 0x])` where `h_b` depends exclusively on nibble bucket `b`, each custodian maintains a compact `1/16th` subtree trie updated solely from `eth/71` BALs (`< 2–5 ms/block`), gossips `h_b` to verify `keccak256(RLP([h_0..h_f, 0x])) === header.stateRoot` (with Byzantine quarantine), and generates **both `< 1 ms` live MPT witnesses and self-refreshing pivot chunks forever with `0` `snap/1` calls**.
   4. **Protocol-Level Custody Reciprocity & Bucket-Aware `ETHY_PEX`:** `0x09`/`0x0a` steers peers toward uncovered buckets while excluding `bucketsBitmask === 0` peers; servers protect active custodians and throttle/evict permanent non-custodians.
+
+### Relationship to `SNAP/1` & Ecosystem State-Sync Evolution
+
+While `ETHY/0` shares DevP2P `RLPx` framing and Hexary MPT range-proof verification with `SNAP/1`, it targets a distinct architectural niche: **EIP-7928 BAL-bridged immutable macro-pivots** (zero trie healing), **symmetric partial-state custody** (`k/16` buckets), and **collaborative `[h_0..h_f]` subtree proof generation** with no full-node dependency.
+
+The two protocols coexist cleanly on `RLPx`, and `ETHY/0`'s portable data-plane mechanisms — BAL-bridged static chunks, deduplicated `STATE_WITNESS` multi-proofs, and subtree capability bitmasks — are designed so they can also inform or graduate into a future unified **`SNAP/2` / `SNAP/3`** (for example alongside a Binary State Trie / EIP-7864 transition). See **[`ETHY-0-SPEC.md § 1.1`](./devp2p/ETHY-0-SPEC.md#11-relationship-to-snap1--ecosystem-state-sync-evolution)** for the full side-by-side comparison and convergence notes.
 
 ---
 

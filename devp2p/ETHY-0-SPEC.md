@@ -51,6 +51,34 @@ However, two structural failure modes remain if flat-state or light clients are 
   - **Stage 1 (Flat Custody Chunks — Immediate Zero-`snap/1` Cold Reads):** Custodians store verified flat binary slabs (`136B BinaryAccount`, `64B BinaryStorageSlot`) + compact Merkle boundary proofs (`.proof.idx`) and answer cold misses in **1 hop** via targeted `0x03 GET_PROVEN_ACCOUNT_CHUNK` / `0x05 GET_PROVEN_STORAGE_OR_CODE` + local BAL folding (also granting k-anonymous range privacy!).
   - **Stage 2 (`1/16th` Live Subtree MPT + 512-Byte `[h_0..h_f]` Root Assembly — Permanent Zero-`snap/1` Proofs & Refresh):** Because Ethereum's state trie root is always a 16-way branch node `RootNode = RLP([h_0, h_1, ..., h_f, 0x])` where `h_b` depends **exclusively** on bucket `b`, each custodian maintains a tiny `1/16th` subtree MPT updated solely from `eth/71` BALs (`< 2–5 ms/block`), gossips its 32-byte `h_b` hash (`0x0d`/`0x0e SUBTREE_ROOTS`) to assemble and verify `keccak256(RLP([h_0..h_f, 0x])) === header.stateRoot`, and serves **both `< 1 ms` ~2 KB live MPT witnesses (`0x0b`/`0x0c`) AND fresh self-proving pivot chunks** — with **`0` `snap/1` calls forever**!
 
+### 1.1 Relationship to `SNAP/1` & Ecosystem State-Sync Evolution
+
+`ETHY/0` and `SNAP/1` share the same cryptographic data-plane foundations — DevP2P `RLPx` v5 with Snappy framing, Hexary MPT range proofs (`verifyMerkleRangeProof`), and content-addressed bytecode hashes (`keccak256(code)`). Beyond those shared verification primitives, however, the two protocols solve fundamentally different architectural problems:
+
+| Dimension | `SNAP/1` | `ETHY/0` |
+| --- | --- | --- |
+| **Primary role** | One-shot bulk state bootstrap for a **full node** | Permanent **partial-state custody swarm** + **1-hop RPC witness** layer |
+| **Consistency model** | Rolling recent `rootHash` (~128 blocks) + **`GET_TRIE_NODES` healing** | **EIP-7928 BAL-bridged** immutable macro-pivots (`G = 1,024`) — **zero healing** |
+| **Network topology** | Strictly **asymmetric** (full nodes serve, syncing nodes take) | **Symmetric custody swarm** (`k/16` buckets, default `2/16`, reciprocity enforced) |
+| **Control plane** | Stateless (no `STATUS`, no PEX, no partial capability flags) | `STATUS` (4 per-plane 16-bit bitmasks), bucket-aware `ETHY_PEX`, anti-mask-lie probing |
+| **Proof generation** | Requires a **100% full-state server** to produce proofs | **Collaborative `1/16th` subtree MPTs** + `0x0d`/`0x0e SUBTREE_ROOTS` (`[h_0..h_f]`) — 8 partial custodians mint globally valid proofs with **zero full nodes** |
+| **Serving model** | Dynamic range slicing against a live state database | Pre-materialized immutable slabs (low CPU/IO, NAT-friendly) + live `1/16th` trie witnesses |
+
+Two post-Amsterdam shifts distinguish `ETHY/0` from an incremental `SNAP/1` extension:
+1. **EIP-7928 BALs as a load-bearing consistency primitive:** Folding locally verified BALs forward from an immutable macro-pivot eliminates trie healing altogether and allows older verified chunks and witnesses to remain valid at `#Head`.
+2. **Collaborative proof generation without full nodes:** Combining `1/16th` subtree MPTs with 512-byte `[h_0..h_f]` root assembly allows a swarm of partial custodians to continuously verify state roots, serve `< 1 ms` witnesses, and mint fresh pivot snapshots without depending on full-node seeders.
+
+#### Coexistence & Potential Convergence with Future `SNAP` Versions
+
+Because DevP2P multiplexes subprotocols cleanly over `RLPx`, `SNAP/1` and `ETHY/0` are designed to **coexist without conflict**: `SNAP/1` remains the lean full-node-to-full-node sync protocol, while `ETHY/0` serves the partial-custody and witness tier alongside it (with full nodes optionally mounting both to bridge networks).
+
+At the same time, several core mechanisms incubated in `ETHY/0` directly address broader Ethereum state-syncing challenges and could naturally feed into a future **`SNAP/2`** or **`SNAP/3`** specification:
+- **BAL-bridged immutable chunk sync:** Eliminating `GET_TRIE_NODES` healing and serving pre-materialized static ranges can cut CPU/disk load and simplify sync even for full-node clients.
+- **Key-addressed, deduplicated multi-proof witnesses (`0x0b`/`0x0c`):** Provides a compact, batched state-proof primitive for wallets, light clients, and stateless/partial-state execution that `SNAP/1` does not expose cleanly.
+- **Subtree capability bitmasks & collaborative root assembly:** Directly applicable if full nodes or next-generation EL clients adopt partial state, state expiry, or sharded state custody — and naturally compatible with a future **Binary State Trie ([EIP-7864](https://eips.ethereum.org/EIPS/eip-7864))** transition, where depth-4 prefixes (`2^4 = 16` subtrees) preserve the exact 16-bucket partitioning while already requiring a breaking `SNAP` revision.
+
+`ETHY/0` is intentionally structured with a clean boundary between its **portable data-plane primitives** (BAL-bridged immutable chunks, `STATE_WITNESS` multi-proofs, `[h_0..h_f]` subtree roots) and its **custody-swarm coordination policies** (`ETHY_PEX`, reciprocity). Should the broader Ethereum community later fold these capabilities into a unified `SNAP/2+` standard and deprecate `ETHY/0`, the protocol has fulfilled its goal.
+
 ---
 
 ## 2. Unified Custody Architecture (`16` Nibble Buckets, `--custody 2` Default, Zero `snap/1`)
