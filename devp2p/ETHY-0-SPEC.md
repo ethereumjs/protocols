@@ -8,7 +8,7 @@
 | **Message Space** | `0x00` – `0x0e` (`length = 15`) |
 | **Discovery ENR Key** | `"ethy"` ([EIP-778](https://eips.ethereum.org/EIPS/eip-778) key `"ethy"`, value `rlp(0)` = `0x80`) |
 | **Companion Protocols** | `eth/71` ([EIP-7642](https://eips.ethereum.org/EIPS/eip-7642), [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928)), Consensus Light Client (`@ethereumjs/beacon-light`); optional Day-0 origin seeder bootstrap via `snap/1` (**zero `snap/1` in default clients**) |
-| **Status** | Draft Specification (`v0.4.3` — adds inbound reachability rules for `ETHY_PEX`; wire `0x00`–`0x0e` unchanged vs `v0.4.2`; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
+| **Status** | Draft Specification (`v0.4.4` — documents EL hardfork rollover vs forward `ETHY/0`→`ETHY/1` evolution; wire `0x00`–`0x0e` unchanged vs `v0.4.3`; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
 | **Authors** | EthereumJS Team |
 
 ---
@@ -194,8 +194,12 @@ An `ETHY/0` node treats every remote peer as an **untrusted data mule**. Every d
 ### 4.2 EIP-778 ENR Discovery Key (`"ethy"`)
 Nodes actively serving `ETHY/0` (`bucketsBitmask !== 0`) SHOULD include the key `"ethy"` in their signed [EIP-778](https://eips.ethereum.org/EIPS/eip-778) ENR:
 - **Key:** `"ethy"` (`0x65746879`)
-- **Value:** `RLP.encode(0)` = `0x80` (highest supported version `0`).
+- **Value:** `RLP.encode(0)` = `0x80` (highest supported version `0`); future clients MAY encode optional compact version bytes (e.g. `rlp([0,1])`) — receivers MUST treat any present `"ethy"` key as capability and MUST NOT disconnect solely because the value is longer than they parse.
 - Nodes with `bucketsBitmask === 0` (still bootstrapping) SHOULD NOT advertise `"ethy"` in their ENR until their first custody bucket is verified and servable.
+
+### 4.2.1 Hardfork Rollover & Forward Wire Evolution (`ETHY/0` → `ETHY/1`)
+- An `ETHY/0` session stays up across an execution-layer timestamp hardfork. Custody subtree roots, manifests, witnesses, and BAL semantics follow each block's EL rules; EIP-2124 `forkHash` and the EIP-868 ENR `eth` tuple roll on the companion `ETH` subprotocol (`STATUS` / ENR), not via an `ETHY` message.
+- A future breaking state or BAL on-disk encoding (e.g. binary trie / Verkle) is advertised as `["ethy", 1]` alongside `["ethy", 0]`. RLPx negotiates the highest shared `(name, version)` per subprotocol name. An `ETHY/0`-only peer still completes `ethy/0` when the remote also offers `ethy/1`.
 
 ### 4.3 Bucket-Aware Epidemic Peer Exchange (`ETHY_PEX`, `0x09`/`0x0a`) & Bidirectional NAT Serving
 To achieve **1-hop `16/16` coverage with 2× redundancy inside `14–20` peers** (zero DHT required):
