@@ -8,7 +8,7 @@
 | **Message Space** | `0x00` – `0x0e` (`length = 15`) |
 | **Discovery ENR Key** | `"ethy"` ([EIP-778](https://eips.ethereum.org/EIPS/eip-778) key `"ethy"`, value `rlp(0)` = `0x80`) |
 | **Companion Protocols** | `eth/71` ([EIP-7642](https://eips.ethereum.org/EIPS/eip-7642), [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928)), Consensus Light Client (`@ethereumjs/beacon-light`); optional Day-0 origin seeder bootstrap via `snap/1` (**zero `snap/1` in default clients**) |
-| **Status** | Draft Specification (`v0.4.2` — Unified Custody Architecture, Protocol Balance, Cadence, Reorg & Mainnet Scale Refinements, Amsterdam Era; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
+| **Status** | Draft Specification (`v0.4.4` — documents EL hardfork rollover vs forward `ETHY/0`→`ETHY/1` evolution; wire `0x00`–`0x0e` unchanged vs `v0.4.3`; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
 | **Authors** | EthereumJS Team |
 
 ---
@@ -50,6 +50,34 @@ However, two structural failure modes remain if flat-state or light clients are 
 - **Two-Stage `snap/1` Independence (Option B → Option C in One Wire Protocol):**
   - **Stage 1 (Flat Custody Chunks — Immediate Zero-`snap/1` Cold Reads):** Custodians store verified flat binary slabs (`136B BinaryAccount`, `64B BinaryStorageSlot`) + compact Merkle boundary proofs (`.proof.idx`) and answer cold misses in **1 hop** via targeted `0x03 GET_PROVEN_ACCOUNT_CHUNK` / `0x05 GET_PROVEN_STORAGE_OR_CODE` + local BAL folding (also granting k-anonymous range privacy!).
   - **Stage 2 (`1/16th` Live Subtree MPT + 512-Byte `[h_0..h_f]` Root Assembly — Permanent Zero-`snap/1` Proofs & Refresh):** Because Ethereum's state trie root is always a 16-way branch node `RootNode = RLP([h_0, h_1, ..., h_f, 0x])` where `h_b` depends **exclusively** on bucket `b`, each custodian maintains a tiny `1/16th` subtree MPT updated solely from `eth/71` BALs (`< 2–5 ms/block`), gossips its 32-byte `h_b` hash (`0x0d`/`0x0e SUBTREE_ROOTS`) to assemble and verify `keccak256(RLP([h_0..h_f, 0x])) === header.stateRoot`, and serves **both `< 1 ms` ~2 KB live MPT witnesses (`0x0b`/`0x0c`) AND fresh self-proving pivot chunks** — with **`0` `snap/1` calls forever**!
+
+### 1.1 Relationship to `SNAP/1` & Ecosystem State-Sync Evolution
+
+`ETHY/0` and `SNAP/1` share the same cryptographic data-plane foundations — DevP2P `RLPx` v5 with Snappy framing, Hexary MPT range proofs (`verifyMerkleRangeProof`), and content-addressed bytecode hashes (`keccak256(code)`). Beyond those shared verification primitives, however, the two protocols solve fundamentally different architectural problems:
+
+| Dimension | `SNAP/1` | `ETHY/0` |
+| --- | --- | --- |
+| **Primary role** | One-shot bulk state bootstrap for a **full node** | Permanent **partial-state custody swarm** + **1-hop RPC witness** layer |
+| **Consistency model** | Rolling recent `rootHash` (~128 blocks) + **`GET_TRIE_NODES` healing** | **EIP-7928 BAL-bridged** immutable macro-pivots (`G = 1,024`) — **zero healing** |
+| **Network topology** | Strictly **asymmetric** (full nodes serve, syncing nodes take) | **Symmetric custody swarm** (`k/16` buckets, default `2/16`, reciprocity enforced) |
+| **Control plane** | Stateless (no `STATUS`, no PEX, no partial capability flags) | `STATUS` (4 per-plane 16-bit bitmasks), bucket-aware `ETHY_PEX`, anti-mask-lie probing |
+| **Proof generation** | Requires a **100% full-state server** to produce proofs | **Collaborative `1/16th` subtree MPTs** + `0x0d`/`0x0e SUBTREE_ROOTS` (`[h_0..h_f]`) — 8 partial custodians mint globally valid proofs with **zero full nodes** |
+| **Serving model** | Dynamic range slicing against a live state database | Pre-materialized immutable slabs (low CPU/IO, NAT-friendly) + live `1/16th` trie witnesses |
+
+Two post-Amsterdam shifts distinguish `ETHY/0` from an incremental `SNAP/1` extension:
+1. **EIP-7928 BALs as a load-bearing consistency primitive:** Folding locally verified BALs forward from an immutable macro-pivot eliminates trie healing altogether and allows older verified chunks and witnesses to remain valid at `#Head`.
+2. **Collaborative proof generation without full nodes:** Combining `1/16th` subtree MPTs with 512-byte `[h_0..h_f]` root assembly allows a swarm of partial custodians to continuously verify state roots, serve `< 1 ms` witnesses, and mint fresh pivot snapshots without depending on full-node seeders.
+
+#### Coexistence & Potential Convergence with Future `SNAP` Versions
+
+Because DevP2P multiplexes subprotocols cleanly over `RLPx`, `SNAP/1` and `ETHY/0` are designed to **coexist without conflict**: `SNAP/1` remains the lean full-node-to-full-node sync protocol, while `ETHY/0` serves the partial-custody and witness tier alongside it (with full nodes optionally mounting both to bridge networks).
+
+At the same time, several core mechanisms incubated in `ETHY/0` directly address broader Ethereum state-syncing challenges and could naturally feed into a future **`SNAP/2`** or **`SNAP/3`** specification:
+- **BAL-bridged immutable chunk sync:** Eliminating `GET_TRIE_NODES` healing and serving pre-materialized static ranges can cut CPU/disk load and simplify sync even for full-node clients.
+- **Key-addressed, deduplicated multi-proof witnesses (`0x0b`/`0x0c`):** Provides a compact, batched state-proof primitive for wallets, light clients, and stateless/partial-state execution that `SNAP/1` does not expose cleanly.
+- **Subtree capability bitmasks & collaborative root assembly:** Directly applicable if full nodes or next-generation EL clients adopt partial state, state expiry, or sharded state custody — and naturally compatible with a future **Binary State Trie ([EIP-7864](https://eips.ethereum.org/EIPS/eip-7864))** transition, where depth-4 prefixes (`2^4 = 16` subtrees) preserve the exact 16-bucket partitioning while already requiring a breaking `SNAP` revision.
+
+`ETHY/0` is intentionally structured with a clean boundary between its **portable data-plane primitives** (BAL-bridged immutable chunks, `STATE_WITNESS` multi-proofs, `[h_0..h_f]` subtree roots) and its **custody-swarm coordination policies** (`ETHY_PEX`, reciprocity). Should the broader Ethereum community later fold these capabilities into a unified `SNAP/2+` standard and deprecate `ETHY/0`, the protocol has fulfilled its goal.
 
 ---
 
@@ -166,14 +194,19 @@ An `ETHY/0` node treats every remote peer as an **untrusted data mule**. Every d
 ### 4.2 EIP-778 ENR Discovery Key (`"ethy"`)
 Nodes actively serving `ETHY/0` (`bucketsBitmask !== 0`) SHOULD include the key `"ethy"` in their signed [EIP-778](https://eips.ethereum.org/EIPS/eip-778) ENR:
 - **Key:** `"ethy"` (`0x65746879`)
-- **Value:** `RLP.encode(0)` = `0x80` (highest supported version `0`).
+- **Value:** `RLP.encode(0)` = `0x80` (highest supported version `0`); future clients MAY encode optional compact version bytes (e.g. `rlp([0,1])`) — receivers MUST treat any present `"ethy"` key as capability and MUST NOT disconnect solely because the value is longer than they parse.
 - Nodes with `bucketsBitmask === 0` (still bootstrapping) SHOULD NOT advertise `"ethy"` in their ENR until their first custody bucket is verified and servable.
+
+### 4.2.1 Hardfork Rollover & Forward Wire Evolution (`ETHY/0` → `ETHY/1`)
+- An `ETHY/0` session stays up across an execution-layer timestamp hardfork. Custody subtree roots, manifests, witnesses, and BAL semantics follow each block's EL rules; EIP-2124 `forkHash` and the EIP-868 ENR `eth` tuple roll on the companion `ETH` subprotocol (`STATUS` / ENR), not via an `ETHY` message.
+- A future breaking state or BAL on-disk encoding (e.g. binary trie / Verkle) is advertised as `["ethy", 1]` alongside `["ethy", 0]`. RLPx negotiates the highest shared `(name, version)` per subprotocol name. An `ETHY/0`-only peer still completes `ethy/0` when the remote also offers `ethy/1`.
 
 ### 4.3 Bucket-Aware Epidemic Peer Exchange (`ETHY_PEX`, `0x09`/`0x0a`) & Bidirectional NAT Serving
 To achieve **1-hop `16/16` coverage with 2× redundancy inside `14–20` peers** (zero DHT required):
 1. Immediately after `ETHY/0 STATUS` (and periodically whenever any bucket lacks redundant custodians), a node sends `0x09 GET_ETHY_PEERS` with its `desiredBucketsMask` (the 16-bit mask of uncovered or under-redundant buckets).
 2. When answering `0x09 GET_ETHY_PEERS`, the responder MUST:
    - **Exclude all peers with `bucketsBitmask === 0`** (non-custodians are never propagated in `ETHY_PEX`).
+   - **Exclude inbound-learned peers whose advertised TCP endpoint has not been verified inbound-reachable** (TCP dial-back succeeded, or the session was outbound-initiated). Home NAT peers that only accept outbound `RLPx` MUST still be served over open sockets but MUST NOT appear in `0x0a ETHY_PEERS`. Responders SHOULD omit non–globally-routable addresses unless the requester is on loopback (lab/CI).
    - Fill ~75% of returned slots with active custodians matching `(peer.bucketsBitmask & desiredBucketsMask) !== 0` (ranking `trieBucketsBitmask` matches highest, then full 3-plane storage+code matches, then freshest `basePivotBlock`).
    - Fill ~25% of slots with random active custodians for mesh connectivity and anti-eclipse diversity.
 3. **Bidirectional NAT Serving:** Once an `RLPx` TCP connection is open, `ETHY/0` is 100% symmetric — a home laptop behind NAT making outbound connections serves chunks, witnesses, bytecodes, BALs, and `h_b` roots over those outbound sockets without port forwarding.
