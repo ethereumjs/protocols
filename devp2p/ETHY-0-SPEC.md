@@ -8,7 +8,7 @@
 | **Message Space** | `0x00` – `0x0e` (`length = 15`) |
 | **Discovery ENR Key** | `"ethy"` ([EIP-778](https://eips.ethereum.org/EIPS/eip-778) key `"ethy"`, value `rlp(0)` = `0x80`) |
 | **Companion Protocols** | `eth/71` ([EIP-7642](https://eips.ethereum.org/EIPS/eip-7642), [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928)), Consensus Light Client (`@ethereumjs/beacon-light`); optional Day-0 origin seeder bootstrap via `snap/1` (**zero `snap/1` in default clients**) |
-| **Status** | Draft Specification (`v0.4.2` — Unified Custody Architecture, Protocol Balance, Cadence, Reorg & Mainnet Scale Refinements, Amsterdam Era; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
+| **Status** | Draft Specification (`v0.4.3` — adds inbound reachability rules for `ETHY_PEX`; wire `0x00`–`0x0e` unchanged vs `v0.4.2`; supersedes standalone [`STATY/0`](./STATY-0-SPEC.md)) |
 | **Authors** | EthereumJS Team |
 
 ---
@@ -202,6 +202,7 @@ To achieve **1-hop `16/16` coverage with 2× redundancy inside `14–20` peers**
 1. Immediately after `ETHY/0 STATUS` (and periodically whenever any bucket lacks redundant custodians), a node sends `0x09 GET_ETHY_PEERS` with its `desiredBucketsMask` (the 16-bit mask of uncovered or under-redundant buckets).
 2. When answering `0x09 GET_ETHY_PEERS`, the responder MUST:
    - **Exclude all peers with `bucketsBitmask === 0`** (non-custodians are never propagated in `ETHY_PEX`).
+   - **Exclude inbound-learned peers whose advertised TCP endpoint has not been verified inbound-reachable** (TCP dial-back succeeded, or the session was outbound-initiated). Home NAT peers that only accept outbound `RLPx` MUST still be served over open sockets but MUST NOT appear in `0x0a ETHY_PEERS`. Responders SHOULD omit non–globally-routable addresses unless the requester is on loopback (lab/CI).
    - Fill ~75% of returned slots with active custodians matching `(peer.bucketsBitmask & desiredBucketsMask) !== 0` (ranking `trieBucketsBitmask` matches highest, then full 3-plane storage+code matches, then freshest `basePivotBlock`).
    - Fill ~25% of slots with random active custodians for mesh connectivity and anti-eclipse diversity.
 3. **Bidirectional NAT Serving:** Once an `RLPx` TCP connection is open, `ETHY/0` is 100% symmetric — a home laptop behind NAT making outbound connections serves chunks, witnesses, bytecodes, BALs, and `h_b` roots over those outbound sockets without port forwarding.
